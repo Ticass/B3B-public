@@ -1,34 +1,61 @@
-# B2W
+# B3B
 
-Convert **World at War** custom Zombies maps into **Black Ops II** Zombies mods for Plutonium T6.
+Convert **Black Ops III** Zombies maps into **Black Ops II** Zombies mods for Plutonium T6.
 
-**[Download for Windows](https://github.com/Ticass/B2W/releases/latest/download/WawConverter-Windows.zip)** · **[Download for Linux](https://github.com/Ticass/B2W/releases/latest/download/WawConverter-Linux-x86_64.tar.gz)** · [Map compatibility](https://ticass.github.io/B2W/)
+B3B is an early work in progress. Its first map is **Shadows of Evil** (`zm_zod`), and there is no release or desktop app for it yet: builds run from the command line.
 
-![B2W desktop builder with Cheese Cube Unlimited selected](docs/images/b2w-map-builder.png)
+## Where it stands
 
-## Build your first map
+| Part | Status |
+| --- | --- |
+| Spawning into the map in BO2 | Works |
+| World geometry and collision | Converted |
+| Textures | Colour and normal maps converted; gloss, reveal and detail maps are not |
+| Materials | Drawn with BO2 stand-in techniques chosen by each BO3 material's role (opaque, alpha test, blend) |
+| Static models | All 2,404 models and 63,653 placements read; the smallest static-only ones are dropped to fit T6's 2,800 model limit, each one reported |
+| Lighting, sun and light grid | Not converted yet |
+| Brush models | Not read yet |
+| Zombie path nodes | Not converted yet, so zombies cannot path |
 
-You’ll need World at War, Black Ops II, BO2 Mod Tools, and Plutonium T6.
+Every build writes reports listing what was converted, what was approximated, and what is missing.
 
-1. Extract the download and open `WawConverter.exe` on Windows. On Linux, follow the [Linux setup guide](docs/LINUX.md).
-2. Check your game paths in **Setup**, then select the map’s main `.ff` from its original WaW mod folder.
-3. Click **Build Map**. When it finishes, choose **Install to Plutonium**, then **Launch Map**.
+## How it works
 
-The first build prepares shared game assets. Compatibility varies by map. The **Reports** tab shows what converted and what needs attention.
-
-## From WaW to BO2
+BO3's fastfiles are not read directly. B3B reads the map from a running copy of Black Ops III instead:
 
 ```mermaid
 flowchart LR
-    A["WaW map"] --> B["Extract assets"]
-    B --> C["Translate and compile"]
-    C --> D["BO2 Zombies mod"]
+    A["BO3 with the map loaded"] --> B["t7-dump"]
+    B --> C["stage-bridge"]
+    C --> D["build-mod, compile-scripts, bridge-link"]
+    D --> E["package"]
+    E --> F["BO2 Zombies mod"]
 ```
 
-## Make it yours
+1. **`waw2bo2n t7-dump <folder>`** attaches to `BlackOps3.exe` or `boiii.exe` with a map loaded. It reads the render and collision worlds, the entities, the materials and the placed models from the game's memory, plus the texture and mesh data streamed from BO3's `.xpak` files.
+2. **`stage-bridge`** turns that dump into a BO2 map project: world, materials, images, models and scripts.
+3. **`build-mod`**, **`compile-scripts`** and **`bridge-link`** build `mod.ff` and the map zone with the T6 linker.
+4. **`package`** installs the mod into Plutonium's `mods` folder.
 
-Set the map’s title, location, and artwork, then preview how they’ll look in BO2’s menus.
+`waw2bo2n` without arguments lists every command and its arguments.
 
-![B2W artwork editor previewing the map selection globe](docs/images/b2w-artwork-preview.png)
+## Requirements
 
-[Desktop guide](docs/DESKTOP.md) · [Setup and troubleshooting](docs/USAGE.md) · [Release notes](CHANGELOG.md) · [Development](docs/DEVELOPMENT.md)
+- Black Ops III on PC, to load the map that gets dumped
+- Black Ops II with the BO2 Mod Tools
+- Plutonium T6
+- Windows, Visual Studio Build Tools and CMake to build the converter (see [Development](docs/DEVELOPMENT.md))
+
+## Background
+
+B3B is the third of three converters that share the same engine:
+
+- [B2W](https://github.com/Ticass/B2W): World at War to Black Ops II
+- B2B: Black Ops to Black Ops II
+- B3B: Black Ops III to Black Ops II
+
+Much of this repository's documentation still describes B2W, which B3B grew from.
+
+## Licence
+
+GPL-3.0, the licence of [OpenAssetTools](https://github.com/Laupetin/OpenAssetTools), which the converter is built on. Bundled third-party code keeps its own licence (see `native/licenses` and `vendor`).
