@@ -1,0 +1,168 @@
+#include "world/terrain_ownership.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <stdexcept>
+
+namespace w2b::world
+{
+    namespace
+    {
+        class TerrainClaims
+        {
+        public:
+            explicit TerrainClaims(const CollisionWorld& world)
+                : world_(world), owners_(world.indices.size() / 3),
+                  finishedBy_(world.terrainNodes.size()), active_(world.terrainNodes.size())
+            {
+            }
+
+            void Add(std::uint32_t model, const TerrainRoot& root)
+            {
+                if (!root.contents || !root.count)
+                    return;
+                CheckNodeRange(root.firstNode, root.count);
+                pending_.clear();
+                for (std::size_t node = root.firstNode + static_cast<std::size_t>(root.count); node > root.firstNode;)
+                    pending_.push_back({--node, false});
+                while (!pending_.empty())
+                {
+                    const auto [index, leaving] = pending_.back();
+                    pending_.pop_back();
+                    if (leaving)
+                    {
+                        active_[index] = false;
+                        finishedBy_[index] = model;
+                        continue;
+                    }
+                    if (active_[index])
+                        throw std::runtime_error("Invalid or cyclic moving terrain AABB tree");
+                    if (finishedBy_[index] == model)
+                        continue;
+                    const auto& node = world_.terrainNodes[index];
+                    if (node.children)
+                        AddChildren(index, node);
+                    else
+                    {
+                        ClaimPartition(model, node.firstChildOrPartition);
+                        finishedBy_[index] = model;
+                    }
+                }
+            }
+
+            std::vector<std::uint32_t> TakeOwners() { return std::move(owners_); }
+
+        private:
+            struct Visit
+            {
+                std::size_t node;
+                bool leaving;
+            };
+
+            void CheckNodeRange(std::size_t first, std::size_t count) const
+            {
+                if (first >= world_.terrainNodes.size() || count > world_.terrainNodes.size() - first)
+                    throw std::runtime_error("Invalid or cyclic moving terrain AABB tree");
+            }
+
+            void AddChildren(std::size_t parent, const TerrainNode& node)
+            {
+                const auto first = static_cast<std::size_t>(node.firstChildOrPartition);
+                CheckNodeRange(first, node.children);
+                active_[parent] = true;
+                pending_.push_back({parent, true});
+                for (std::size_t index = first + node.children; index > first;)
+                    pending_.push_back({--index, false});
+            }
+
+            void ClaimPartition(std::uint32_t model, std::int32_t index)
+            {
+                if (index < 0 || static_cast<std::size_t>(index) >= world_.partitions.size())
+                    throw std::runtime_error("Moving terrain references an invalid partition");
+                const auto [first, count] = world_.partitions[index];
+                if (first > owners_.size() || count > owners_.size() - first)
+                    throw std::runtime_error("Moving terrain partition exceeds the triangle array");
+                const auto end = static_cast<std::size_t>(first) + count;
+                for (std::size_t triangle = first; triangle < end; ++triangle)
+                {
+                    auto& owner = owners_[triangle];
+                    if (owner && owner != model)
+                        throw std::runtime_error("Terrain triangle belongs to multiple moving models");
+                    owner = model;
+                }
+            }
+
+            const CollisionWorld& world_;
+            std::vector<std::uint32_t> owners_;
+            std::vector<std::uint32_t> finishedBy_;
+            std::vector<bool> active_;
+            std::vector<Visit> pending_;
+        };
+    }
+
+    std::vector<std::uint32_t> TerrainOwners(const CollisionWorld& world)
+    {
+        if (!world.modelRoots)
+        {
+            if (!world.partitions.empty() && world.models.size() > 1)
+                throw std::runtime_error("Collision dump lacks moving terrain ownership; re-extract with the updated WaW extractor");
+            return std::vector<std::uint32_t>(world.indices.size() / 3);
+        }
+
+        TerrainClaims claims(world);
+        for (std::uint32_t model = 1; model < world.modelRoots->size(); ++model)
+            claims.Add(model, (*world.modelRoots)[model]);
+        return claims.TakeOwners();
+    }
+
+    namespace
+    {
+        std::vector<std::uint32_t> RootTriangles(const CollisionWorld& world, const TerrainRoot& root)
+        {
+            std::vector<std::uint32_t> triangles, pending;
+            for (std::uint32_t i = root.count; i > 0; --i)
+                pending.push_back(root.firstNode + i - 1);
+            for (std::size_t visits = 0; !pending.empty() && visits <= world.terrainNodes.size(); ++visits)
+            {
+                const auto index = pending.back();
+                pending.pop_back();
+                if (index >= world.terrainNodes.size())
+                    continue;
+                const auto& node = world.terrainNodes[index];
+                for (std::uint32_t child = 0; child < node.children; ++child)
+                    pending.push_back(static_cast<std::uint32_t>(node.firstChildOrPartition) + child);
+                if (node.children || node.firstChildOrPartition < 0 || static_cast<std::size_t>(node.firstChildOrPartition) >= world.partitions.size())
+                    continue;
+                const auto [first, count] = world.partitions[node.firstChildOrPartition];
+                for (std::uint32_t t = 0; t < count; ++t)
+                    triangles.push_back(first + t);
+            }
+            return triangles;
+        }
+    }
+
+    std::size_t DropSharedTerrainRoots(CollisionWorld& world)
+    {
+        if (!world.modelRoots)
+            return 0;
+        std::vector<std::uint32_t> owners(world.indices.size() / 3);
+        std::size_t dropped = 0;
+        for (std::uint32_t model = 1; model < world.modelRoots->size(); ++model)
+        {
+            auto& root = (*world.modelRoots)[model];
+            if (!root.contents || !root.count)
+                continue;
+            const auto triangles = RootTriangles(world, root);
+            if (std::ranges::any_of(triangles, [&](std::uint32_t t) { return t < owners.size() && owners[t]; }))
+            {
+                root.count = 0;
+                ++dropped;
+                continue;
+            }
+            for (const auto t : triangles)
+                if (t < owners.size())
+                    owners[t] = model;
+        }
+        return dropped;
+    }
+}

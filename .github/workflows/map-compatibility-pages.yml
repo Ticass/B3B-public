@@ -1,0 +1,70 @@
+name: Map compatibility Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'catalog/**'
+      - 'eslint.config.mjs'
+      - 'package*.json'
+      - 'tools/build_map_compatibility_site.ps1'
+      - '.github/workflows/map-compatibility-pages.yml'
+  pull_request:
+    paths:
+      - 'catalog/**'
+      - 'eslint.config.mjs'
+      - 'package*.json'
+      - 'tools/build_map_compatibility_site.ps1'
+      - '.github/workflows/map-compatibility-pages.yml'
+  schedule:
+    - cron: '29 7 * * *'
+  workflow_dispatch:
+  issues:
+    types: [opened, edited, closed, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: map-compatibility-pages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Lint catalog JavaScript
+        run: |
+          npm ci
+          npm run lint
+      - name: Generate map catalog from CodRepo and compatibility records
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: pwsh -NoProfile -File tools/build_map_compatibility_site.ps1 -Output _site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
